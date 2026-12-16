@@ -10,10 +10,9 @@
  * └──────────────────────────────────────────────────────────────────────┘
  */
 
-// PLACEHOLDER — contract not deployed yet. The all-zero address keeps the
-// UI in practice mode (IS_CONTRACT_CONFIGURED === false) until the real
-// checksummed address is pasted here.
-export const CONTRACT_ADDRESS = '0x0000000000000000000000000000000000000000';
+// Deployed on BNB Smart Chain testnet (chain ID 97) on 2026-12-16.
+// Deploy tx: https://testnet.bscscan.com/tx/0xafb782c1ce93dcc42685fafe6bdc12141af3e62bb8a3b08a38a332e0e00deb63
+export const CONTRACT_ADDRESS = '0xDac92c520BE71FCD579eD0b9f9eF53B2A7a3937A';
 
 export const CHAIN_ID = 97; // BNB Smart Chain testnet
 export const CHAIN_ID_HEX = '0x61'; // 97 in hex, for wallet_switchEthereumChain

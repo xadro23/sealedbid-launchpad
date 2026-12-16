@@ -5,6 +5,13 @@
 Built for the Zama Developer Program Season 6 — BNB Privacy Hackathon, Zama track.
 Demo: https://xadro23.github.io/sealedbid-launchpad/
 
+**Deployed contract (BNB Smart Chain testnet, chain ID 97):**
+[`0xDac92c520BE71FCD579eD0b9f9eF53B2A7a3937A`](https://testnet.bscscan.com/address/0xDac92c520BE71FCD579eD0b9f9eF53B2A7a3937A)
+— deploy transaction:
+https://testnet.bscscan.com/tx/0xafb782c1ce93dcc42685fafe6bdc12141af3e62bb8a3b08a38a332e0e00deb63
+(deployer `0x8b266eE67363482C464770eAd12b4edA07308F47`; on-chain runtime bytecode
+verified byte-for-byte identical to the compiled artifact, metadata included.)
+
 ## The problem
 
 Public token sales leak everything. Every bid is visible the moment it lands, so
