@@ -609,8 +609,11 @@ function OnChain() {
     try {
       const c = readContract();
       const count = Number(await c.getFunction('saleCount')());
-      const ids = Array.from({ length: Math.min(count, 24) }, (_, i) => count - 1 - i);
-      const rows = await Promise.all(
+      // Sale IDs are 1-based on-chain (saleId = ++_saleCount) and getSale
+      // reverts SaleNotFound for ID 0 or any ID above the count, so read
+      // count, count-1, ... 1 — never 0.
+      const ids = Array.from({ length: Math.min(count, 24) }, (_, i) => count - i);
+      const settled = await Promise.allSettled(
         ids.map(async (id) => {
           const s = await c.getFunction('getSale')(id);
           return {
@@ -627,6 +630,7 @@ function OnChain() {
           } satisfies Sale;
         }),
       );
+      const rows = settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
       setSales(rows);
       if (rows.length && selected === null) setSelected(rows[0].id);
     } catch (err) {
