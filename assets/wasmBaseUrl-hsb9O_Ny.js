@@ -1,0 +1,1 @@
+import{c as e,o as t}from"./index-B6MRDWyv.js";var n=t(((e,t)=>{t.exports={}}));function r(){let t=import.meta.url;return typeof t==`string`&&t.length>0?t:typeof process<`u`&&typeof process.versions?.node==`string`&&typeof __filename==`string`&&typeof e==`function`?n().pathToFileURL(__filename).href:t}var i=r();export{i as wasmBaseUrl};
