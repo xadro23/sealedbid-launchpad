@@ -12,6 +12,10 @@ import { network } from 'hardhat';
 // Equivalent Ignition path (template style):
 //   npx hardhat ignition deploy --network bscTestnet ignition/modules/SealedBidLaunchpad.ts
 const connection = await network.create();
-const sealedBidLaunchpad = await connection.viem.deployContract('SealedBidLaunchpad');
+// Settlement token: cUSDCMock (ERC-7984) on BNB Smart Chain testnet.
+const CUSDC_MOCK_BSC_TESTNET = '0xbD875FBC6048461f703691793049Da082CeF9e78';
+const sealedBidLaunchpad = await connection.viem.deployContract('SealedBidLaunchpad', [
+  CUSDC_MOCK_BSC_TESTNET,
+]);
 
 console.log(`SealedBidLaunchpad deployed to: ${sealedBidLaunchpad.address}`);

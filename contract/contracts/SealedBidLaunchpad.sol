@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {FHE, ebool, euint64, externalEuint64} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaBscConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
+import {IERC7984} from "./interfaces/IERC7984.sol";
 
 /// @title SealedBid Launchpad — confidential fixed-price token sale (Zama FHEVM)
 /// @notice A seller opens a sale with a public supply and reserve price.
@@ -23,8 +24,16 @@ import {ZamaBscConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 ///        supply, pro-rata otherwise) and each allocation/payment handle is
 ///        ACL-allowed only to this contract and its bidder.
 ///      - Amount, price, supply and reserve price are capped at 1,000,000 so
-///        every intermediate (amount * supply, allocation * reservePrice)
-///        stays far inside uint64 and cannot overflow.
+///        every intermediate (amount * supply,
+///        allocation * reservePrice * PAYMENT_SCALE <= 10^18) stays far
+///        inside uint64 and cannot overflow.
+///      - Settlement is confidential too: claim() pays the encrypted payment
+///        due from bidder to seller in an ERC-7984 token (cUSDCMock on BSC
+///        testnet, 6 decimals) via confidentialTransferFrom. The reserve
+///        price is denominated in whole settlement tokens, so
+///        payment = allocation * reservePrice * 10^6 base units. The amount
+///        never appears in plaintext on-chain; as with any payment, the
+///        seller can decrypt their own resulting balance.
 ///      Runs on BNB Smart Chain testnet (chain 97) and local Hardhat (31337)
 ///      via ZamaBscConfig.
 contract SealedBidLaunchpad is ZamaBscConfig {
@@ -33,6 +42,20 @@ contract SealedBidLaunchpad is ZamaBscConfig {
     uint8 public constant STATE_RESOLVED = 2;
 
     uint64 public constant MAX_VALUE = 1_000_000;
+
+    /// @notice Settlement-token base units per whole token (cUSDCMock has 6
+    ///         decimals). Reserve price is quoted in whole tokens.
+    uint64 public constant PAYMENT_SCALE = 1_000_000;
+
+    /// @notice ERC-7984 token claim() settles payment in. On BNB Smart Chain
+    ///         testnet this is cUSDCMock
+    ///         0xbD875FBC6048461f703691793049Da082CeF9e78.
+    IERC7984 public immutable settlementToken;
+
+    constructor(address settlementToken_) {
+        if (settlementToken_ == address(0)) revert InvalidSettlementToken();
+        settlementToken = IERC7984(settlementToken_);
+    }
 
     struct Sale {
         address seller;
@@ -53,7 +76,8 @@ contract SealedBidLaunchpad is ZamaBscConfig {
         euint64 price; // capped bid price, ACL: contract + bidder
         euint64 effective; // amount if price >= reserve, else 0; ACL: contract only
         euint64 allocation; // ACL: contract + bidder, set by computeAllocation
-        euint64 payment; // allocation * reservePrice, ACL: contract + bidder
+        euint64 payment; // allocation * reservePrice * PAYMENT_SCALE, ACL: contract + bidder
+        euint64 settledAmount; // amount actually transferred at claim, as returned by the token
         bool exists;
         bool allocationComputed;
         bool claimed;
@@ -78,6 +102,8 @@ contract SealedBidLaunchpad is ZamaBscConfig {
     event SaleFinalized(uint256 indexed saleId, uint64 totalDemandClear);
     event AllocationComputed(uint256 indexed saleId, address indexed bidder);
     event Claimed(uint256 indexed saleId, address indexed bidder);
+    /// @dev Carries no amount — settlement stays confidential.
+    event Settled(uint256 indexed saleId, address indexed bidder, address indexed seller);
 
     error SaleNotFound(uint256 saleId);
     error WrongState(uint256 saleId, uint8 state);
@@ -91,6 +117,7 @@ contract SealedBidLaunchpad is ZamaBscConfig {
     error AllocationNotComputed(uint256 saleId, address bidder);
     error AlreadyClaimed(uint256 saleId, address bidder);
     error NotSellerOrTooEarly(uint256 saleId, address caller);
+    error InvalidSettlementToken();
 
     modifier saleExists(uint256 saleId) {
         if (saleId == 0 || saleId > _saleCount) revert SaleNotFound(saleId);
@@ -99,8 +126,9 @@ contract SealedBidLaunchpad is ZamaBscConfig {
 
     /// @notice Create a fixed-price sealed-bid sale. Sale ids start at 1.
     /// @param supply Total tokens for sale (1..1,000,000).
-    /// @param reservePrice Minimum acceptable bid price (1..1,000,000); every
-    ///        filled token is paid at this price.
+    /// @param reservePrice Minimum acceptable bid price (1..1,000,000), in
+    ///        whole settlement tokens (cUSDCMock); every filled token is
+    ///        paid at this price.
     /// @param durationSeconds Seconds until the bidding deadline.
     function createSale(
         string calldata tokenName,
@@ -214,8 +242,10 @@ contract SealedBidLaunchpad is ZamaBscConfig {
     ///         this after the sale is resolved, once per bidder.
     /// @dev Full fill when totalDemand fits supply; otherwise pro-rata
     ///      floor(effective * supply / totalDemand), never above the bid.
-    ///      Payment is allocation * reservePrice. Both handles are
-    ///      ACL-allowed only to this contract and the bidder.
+    ///      Payment is allocation * reservePrice * PAYMENT_SCALE settlement
+    ///      base units. Both handles are ACL-allowed only to this contract
+    ///      and the bidder (claim() additionally allows the token contract
+    ///      to use the payment handle for the transfer itself).
     function computeAllocation(uint256 saleId, address bidder) external saleExists(saleId) {
         Sale storage s = _sales[saleId];
         if (s.state != STATE_RESOLVED) revert WrongState(saleId, s.state);
@@ -231,7 +261,7 @@ contract SealedBidLaunchpad is ZamaBscConfig {
             euint64 proRata = FHE.div(FHE.mul(b.effective, s.supply), s.totalDemandClear);
             allocation = FHE.min(b.effective, proRata);
         }
-        euint64 payment = FHE.mul(allocation, s.reservePrice);
+        euint64 payment = FHE.mul(FHE.mul(allocation, s.reservePrice), PAYMENT_SCALE);
 
         FHE.allowThis(allocation);
         FHE.allow(allocation, bidder);
@@ -245,10 +275,24 @@ contract SealedBidLaunchpad is ZamaBscConfig {
         emit AllocationComputed(saleId, bidder);
     }
 
-    /// @notice Claim the computed allocation. Once per bidder.
-    /// @dev Settlement record only: the bidder's allocation and payment
-    ///      handles (decryptable solely by the bidder) are the claim receipt.
+    /// @notice Claim the computed allocation and settle payment confidentially.
+    ///         Once per bidder.
+    /// @dev The encrypted payment due moves from bidder to seller in the
+    ///      ERC-7984 settlement token (cUSDCMock) — the amount is never
+    ///      revealed in plaintext. Prerequisites the bidder handles in the
+    ///      frontend first: hold enough cUSDCMock (mint USDCMock, approve,
+    ///      wrap) and authorize this contract as operator on the token
+    ///      (setOperator). If the operator authorization is missing the token
+    ///      reverts and nothing is marked claimed, so the bidder can fix it
+    ///      and retry. ERC-7984 transfers move min(balance, payment) rather
+    ///      than reverting on insufficient balance, so the amount actually
+    ///      transferred is stored as settledAmount for the bidder to verify
+    ///      by decryption; the frontend checks the bidder's confidential
+    ///      balance covers the payment before enabling this call. A
+    ///      zero-allocation bid settles a zero payment through the same path,
+    ///      so the flow reveals nothing about who won.
     function claim(uint256 saleId) external saleExists(saleId) {
+        Sale storage s = _sales[saleId];
         Bid storage b = _bids[saleId][msg.sender];
         if (!b.exists) revert NoBid(saleId, msg.sender);
         if (!b.allocationComputed) revert AllocationNotComputed(saleId, msg.sender);
@@ -256,6 +300,10 @@ contract SealedBidLaunchpad is ZamaBscConfig {
 
         b.claimed = true;
 
+        FHE.allow(b.payment, address(settlementToken));
+        b.settledAmount = settlementToken.confidentialTransferFrom(msg.sender, s.seller, b.payment);
+
+        emit Settled(saleId, msg.sender, s.seller);
         emit Claimed(saleId, msg.sender);
     }
 
@@ -298,6 +346,8 @@ contract SealedBidLaunchpad is ZamaBscConfig {
     /// @notice A bidder's encrypted handles. amount/price are decryptable only
     ///         by the bidder; allocation/payment only by the bidder once
     ///         computed (bytes32(0) before that, and for non-bidders).
+    ///         settledAmount is the token-returned transferred amount handle,
+    ///         set at claim; its ACL is whatever the settlement token grants.
     function getBidHandles(uint256 saleId, address bidder)
         external
         view
@@ -309,7 +359,8 @@ contract SealedBidLaunchpad is ZamaBscConfig {
             bytes32 payment,
             bool exists,
             bool allocationComputed,
-            bool claimed
+            bool claimed,
+            bytes32 settledAmount
         )
     {
         Bid storage b = _bids[saleId][bidder];
@@ -320,7 +371,8 @@ contract SealedBidLaunchpad is ZamaBscConfig {
             FHE.toBytes32(b.payment),
             b.exists,
             b.allocationComputed,
-            b.claimed
+            b.claimed,
+            FHE.toBytes32(b.settledAmount)
         );
     }
 

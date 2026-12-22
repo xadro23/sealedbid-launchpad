@@ -12,6 +12,13 @@ https://testnet.bscscan.com/tx/0xafb782c1ce93dcc42685fafe6bdc12141af3e62bb8a3b08
 (deployer `0x8b266eE67363482C464770eAd12b4edA07308F47`; on-chain runtime bytecode
 verified byte-for-byte identical to the compiled artifact, metadata included.)
 
+**Confidential settlement build (2026-12-22, awaiting redeploy):** `claim()`
+now settles payment confidentially in cUSDCMock (ERC-7984) — see below. The
+constructor takes the settlement-token address; tests cover the full
+settlement path (8/8). Until the redeploy lands, the demo points at the
+previous contract and says so in the UI (`SETTLEMENT_DEPLOYED` in
+`frontend/src/config.ts`).
+
 ## The problem
 
 Public token sales leak everything. Every bid is visible the moment it lands, so
@@ -35,9 +42,19 @@ breaks.
    (`FHE.checkSignatures`) before trusting it. Individual bids stay encrypted forever.
 5. **Pro-rata allocation** — if demand exceeds supply, each allocation is
    `min(bid, bid × supply / totalDemand)`, computed with FHE operations. Everyone
-   pays the uniform reserve price: `payment = allocation × reservePrice`.
+   pays the uniform reserve price (quoted in whole cUSDCMock):
+   `payment = allocation × reservePrice × 10^6` base units.
 6. **Private results** — allocation and payment handles are ACL-allowed only to
-   their owner, who decrypts them in the browser. Then `claim` records settlement.
+   their owner, who decrypts them in the browser.
+7. **Confidential settlement** — `claim` moves the encrypted payment due from
+   buyer to seller in **cUSDCMock** (ERC-7984) via `confidentialTransferFrom`.
+   The amount never appears in plaintext on-chain. The buyer first holds
+   enough cUSDCMock (free on testnet: mint USDCMock → approve → wrap) and
+   authorizes the launchpad as operator (`setOperator`); the frontend checks
+   the buyer's confidential balance covers the payment before enabling claim,
+   because ERC-7984 moves `min(balance, payment)` instead of reverting. The
+   amount actually transferred is stored as `settledAmount` for verification.
+   As with any payment, the seller can decrypt their own resulting balance.
 
 ### What stays encrypted, who can decrypt
 
@@ -47,6 +64,7 @@ breaks.
 | Bid amount & price | ❌ | ❌ | ✅ |
 | Total qualifying demand (aggregate) | after close | after close | after close |
 | Allocation & payment | ❌ | ❌ | ✅ |
+| Settlement amount (cUSDC transfer) | ❌ | own balance only | ✅ |
 
 ## Repository layout
 
@@ -69,10 +87,11 @@ cd frontend && npm install && npm run dev
 ## Deploy (BSC testnet)
 
 Open `deploy.html` on the demo site and deploy from your own wallet (one click,
-chain ID 97, a little tBNB for gas), or use Hardhat Ignition:
+chain ID 97, a little tBNB for gas; the cUSDCMock settlement-token address is
+passed to the constructor automatically), or use Hardhat Ignition:
 `contract/ignition/modules/SealedBidLaunchpad.ts`. Then put the deployed
-checksummed address into `frontend/src/config.ts` and rebuild — the demo switches
-from practice mode to on-chain mode automatically.
+checksummed address into `frontend/src/config.ts`, set
+`SETTLEMENT_DEPLOYED = true`, and rebuild.
 
 ## Zama Protocol on BSC testnet
 
@@ -86,7 +105,12 @@ from practice mode to on-chain mode automatically.
 ## Design notes & limits
 
 - Inputs are capped at 1,000,000 (`FHE.min`) so encrypted multiplication cannot overflow `euint64`.
-- `claim` is a settlement record; allocation/payment ciphertexts are the claim proof.
-  Wiring settlement to an ERC-7984 confidential token (cUSDCMock) is the mainnet step.
+- Settlement is wired to cUSDCMock (ERC-7984) on BSC testnet; the same
+  constructor argument swaps in the mainnet confidential token at launch.
+  The sale token itself is still represented by the allocation record —
+  issuing it as a confidential token is the remaining mainnet step.
+- ERC-7984 partial-transfer semantics: claim moves `min(balance, payment)`.
+  The frontend balance check plus the stored `settledAmount` handle make any
+  shortfall visible to the buyer before and after settling.
 - Uniform-price, pro-rata allocation: simple, fair, and fully computable on ciphertext
   once the aggregate demand is revealed with proof.

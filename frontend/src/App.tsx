@@ -6,11 +6,15 @@ import {
   CHAIN_ID_HEX,
   CHAIN_NAME,
   CONTRACT_ADDRESS,
+  CUSDC_MOCK_ADDRESS,
   IS_CONTRACT_CONFIGURED,
   NATIVE_CURRENCY,
+  PAYMENT_SCALE,
   RPC_URL,
+  SETTLEMENT_DEPLOYED,
+  USDC_MOCK_ADDRESS,
 } from './config';
-import { SALE_STATE, SALE_STATE_LABEL, SEALED_BID_ABI } from './abi';
+import { CUSDC_ABI, SALE_STATE, SALE_STATE_LABEL, SEALED_BID_ABI, USDC_MOCK_ABI } from './abi';
 import { encryptBid, publicDecryptTotalDemand, userDecryptHandles } from './fhe';
 
 /* ------------------------------------------------------------------ */
@@ -19,6 +23,13 @@ import { encryptBid, publicDecryptTotalDemand, userDecryptHandles } from './fhe'
 
 const fmt = (n: number | bigint) =>
   Number(n).toLocaleString('en-US', { maximumFractionDigits: 0 });
+
+/** Format cUSDCMock base units (6 decimals) as whole tokens, trimmed. */
+const fmtCusdc = (base: bigint) => {
+  const whole = base / PAYMENT_SCALE;
+  const frac = (base % PAYMENT_SCALE).toString().padStart(6, '0').replace(/0+$/, '');
+  return frac ? `${fmt(whole)}.${frac}` : fmt(whole);
+};
 
 const shortAddr = (a: string) =>
   a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a;
@@ -139,7 +150,7 @@ const STEPS = [
   'Close sale',
   'Reveal aggregate only',
   'Pro-rata allocation',
-  'Claim',
+  'Pay & claim (cUSDC)',
 ];
 
 function stepIndex(phase: Phase): number {
@@ -227,7 +238,7 @@ function PracticeSale() {
           <h3>
             {phase === 'setup'
               ? 'Design your sale, place your sealed bid'
-              : `${tokenName} (${symbol}) — ${fmt(supply)} tokens, reserve ${fmt(reserve)}`}
+              : `${tokenName} (${symbol}) — ${fmt(supply)} tokens, reserve ${fmt(reserve)} cUSDC`}
           </h3>
 
           {phase === 'setup' && (
@@ -258,7 +269,7 @@ function PracticeSale() {
                   />
                 </label>
                 <label>
-                  Reserve price
+                  Reserve price (cUSDC)
                   <input
                     type="number"
                     min={1}
@@ -284,7 +295,7 @@ function PracticeSale() {
                     />
                   </label>
                   <label>
-                    Price per token
+                    Price per token (cUSDC)
                     <input
                       type="number"
                       min={1}
@@ -375,18 +386,20 @@ function PracticeSale() {
                 </span>
                 <span className="muted">
                   {myPrice >= reserve
-                    ? `You asked for ${fmt(myAmount)} at ${fmt(myPrice)} · payment due ${fmt(myPayment)} at the uniform reserve price · fill ${(fillRatio * 100).toFixed(1)}%`
+                    ? `You asked for ${fmt(myAmount)} at ${fmt(myPrice)} cUSDC · payment due ${fmt(myPayment)} cUSDC at the uniform reserve price · fill ${(fillRatio * 100).toFixed(1)}%`
                     : 'Your price was below the reserve, so your allocation is zero.'}
                 </span>
               </div>
               {phase === 'allocated' ? (
                 <button className="btn btn-gold btn-big" onClick={() => setPhase('claimed')}>
-                  Claim my {symbol}
+                  Pay {fmt(myPayment)} cUSDC confidentially &amp; claim my {symbol}
                 </button>
               ) : (
                 <p className="success">
-                  Claimed. The whale never saw your bid, you never saw theirs — and
-                  the allocation was still provably fair.
+                  Settled. Your {fmt(myPayment)} cUSDC moved to the seller as an
+                  encrypted ERC-7984 transfer — the amount never appeared in
+                  plaintext. The whale never saw your bid, you never saw theirs,
+                  and the allocation was still provably fair.
                 </p>
               )}
               <button className="btn btn-ghost" onClick={reset}>
@@ -476,7 +489,8 @@ function PracticeSale() {
             <div>
               <h4>What the public sees</h4>
               <ul>
-                <li>✓ Sale terms: supply &amp; reserve price</li>
+                <li>✓ Sale terms: supply &amp; reserve price (cUSDC)</li>
+                <li className="never">✕ Settlement amount — encrypted ERC-7984 transfer</li>
                 <li>✓ How many envelopes arrived</li>
                 <li>
                   {phase === 'revealed' || phase === 'allocated' || phase === 'claimed'
@@ -530,6 +544,7 @@ interface MyBid {
   exists: boolean;
   allocationComputed: boolean;
   claimed: boolean;
+  settledAmount: string;
 }
 
 interface LogEntry {
@@ -658,6 +673,7 @@ function OnChain() {
           exists: Boolean(b[4]),
           allocationComputed: Boolean(b[5]),
           claimed: Boolean(b[6]),
+          settledAmount: b[7] ? String(b[7]) : '',
         });
       } catch {
         setMyBid(null);
@@ -865,10 +881,96 @@ function OnChain() {
 
   const claim = async () => {
     if (!sale) return;
-    await runTx('Claim allocation', async () => {
-      const c = await writeContract();
-      return c.getFunction('claim')(sale.id);
+    await runTx(
+      SETTLEMENT_DEPLOYED ? 'Pay confidentially & claim' : 'Claim allocation',
+      async () => {
+        const c = await writeContract();
+        return c.getFunction('claim')(sale.id);
+      },
+    );
+  };
+
+  // --- confidential settlement (cUSDCMock, ERC-7984) ---
+  const [cusdcBalance, setCusdcBalance] = useState<bigint | null>(null);
+  const [operatorOk, setOperatorOk] = useState<boolean | null>(null);
+
+  const tokenContract = async (write: boolean) => {
+    if (!write) {
+      return new Contract(
+        getAddress(CUSDC_MOCK_ADDRESS),
+        CUSDC_ABI as unknown as string[],
+        new JsonRpcProvider(RPC_URL, CHAIN_ID),
+      );
+    }
+    const eth = getEthereum();
+    if (!eth) throw new Error('No browser wallet found. Install MetaMask to continue.');
+    const signer = await new BrowserProvider(eth as never).getSigner();
+    return new Contract(getAddress(CUSDC_MOCK_ADDRESS), CUSDC_ABI as unknown as string[], signer);
+  };
+
+  const refreshSettlement = useCallback(async () => {
+    if (!account || !SETTLEMENT_DEPLOYED) return;
+    try {
+      const t = await tokenContract(false);
+      setOperatorOk(
+        Boolean(await t.getFunction('isOperator')(getAddress(account), getAddress(CONTRACT_ADDRESS))),
+      );
+      const handle = String(await t.getFunction('confidentialBalanceOf')(getAddress(account)));
+      if (/^0x0{64}$/.test(handle)) {
+        setCusdcBalance(0n);
+      } else {
+        const [bal] = await userDecryptHandles(CUSDC_MOCK_ADDRESS, [handle]);
+        setCusdcBalance(bal);
+      }
+    } catch {
+      // Balance stays unknown; the UI asks the user to decrypt explicitly.
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account]);
+
+  useEffect(() => {
+    setCusdcBalance(null);
+    setOperatorOk(null);
+    void refreshSettlement();
+  }, [refreshSettlement, selected]);
+
+  const authorizeOperator = async () => {
+    await runTx('Authorize launchpad as cUSDC operator (30 days)', async () => {
+      const t = await tokenContract(true);
+      const until = Math.floor(Date.now() / 1000) + 30 * 24 * 3600;
+      return t.getFunction('setOperator')(getAddress(CONTRACT_ADDRESS), until);
     });
+    void refreshSettlement();
+  };
+
+  /** Free test funds: mint USDCMock -> approve -> wrap into cUSDCMock. */
+  const topUpCusdc = async (wholeTokens: bigint) => {
+    if (!account) return;
+    const amount = wholeTokens * PAYMENT_SCALE;
+    const eth = getEthereum();
+    if (!eth) return;
+    const signer = await new BrowserProvider(eth as never).getSigner();
+    const usdc = new Contract(
+      getAddress(USDC_MOCK_ADDRESS),
+      USDC_MOCK_ABI as unknown as string[],
+      signer,
+    );
+    const ok1 = await runTx(`Mint ${fmt(wholeTokens)} test USDCMock (free)`, async () =>
+      usdc.getFunction('mint')(getAddress(account), amount),
+    );
+    if (!ok1) return;
+    const ok2 = await runTx('Approve cUSDCMock wrapper', async () =>
+      usdc.getFunction('approve')(getAddress(CUSDC_MOCK_ADDRESS), amount),
+    );
+    if (!ok2) return;
+    const ok3 = await runTx(`Wrap into ${fmt(wholeTokens)} cUSDCMock (shield)`, async () => {
+      const t = await tokenContract(true);
+      return t.getFunction('wrap')(getAddress(account), amount);
+    });
+    if (ok3) {
+      pushLog('ok', 'cUSDCMock balance topped up. Decrypt it below to verify before settling.');
+      void refreshSettlement();
+    }
   };
 
   const remaining = (deadline: bigint) => {
@@ -938,7 +1040,7 @@ function OnChain() {
                     </span>
                   </header>
                   <span className="muted small">
-                    #{s.id} · supply {fmt(s.supply)} · reserve {fmt(s.reservePrice)} ·{' '}
+                    #{s.id} · supply {fmt(s.supply)} · reserve {fmt(s.reservePrice)} cUSDC ·{' '}
                     {fmt(s.bidCount)} sealed bids
                   </span>
                   <span className="muted small">
@@ -958,7 +1060,7 @@ function OnChain() {
             </div>
             <div className="field-row">
               <label>Supply<input type="number" min={1} value={cSupply} onChange={(e) => setCSupply(e.target.value)} /></label>
-              <label>Reserve price<input type="number" min={1} value={cReserve} onChange={(e) => setCReserve(e.target.value)} /></label>
+              <label>Reserve price (cUSDC)<input type="number" min={1} value={cReserve} onChange={(e) => setCReserve(e.target.value)} /></label>
               <label>Duration (hours)<input type="number" min={0.01} step={0.5} value={cHours} onChange={(e) => setCHours(e.target.value)} /></label>
             </div>
             <button className="btn btn-gold" onClick={() => void createSale()} disabled={!account || !chainOk || !!busy}>
@@ -978,7 +1080,7 @@ function OnChain() {
                 </h3>
                 <dl className="kv">
                   <div><dt>Supply</dt><dd>{fmt(sale.supply)} {sale.tokenSymbol}</dd></div>
-                  <div><dt>Reserve price</dt><dd>{fmt(sale.reservePrice)}</dd></div>
+                  <div><dt>Reserve price</dt><dd>{fmt(sale.reservePrice)} cUSDC</dd></div>
                   <div><dt>Sealed bids</dt><dd>{fmt(sale.bidCount)}</dd></div>
                   <div><dt>Deadline</dt><dd>{new Date(Number(sale.deadline) * 1000).toLocaleString()} ({remaining(sale.deadline)})</dd></div>
                   <div><dt>Seller</dt><dd>{shortAddr(sale.seller)}{isSeller ? ' (you)' : ''}</dd></div>
@@ -996,7 +1098,7 @@ function OnChain() {
                     </p>
                     <div className="field-row">
                       <label>Amount<input type="number" min={1} value={bAmount} onChange={(e) => setBAmount(e.target.value)} /></label>
-                      <label>Price per token<input type="number" min={1} value={bPrice} onChange={(e) => setBPrice(e.target.value)} /></label>
+                      <label>Price per token (cUSDC)<input type="number" min={1} value={bPrice} onChange={(e) => setBPrice(e.target.value)} /></label>
                     </div>
                     {BigInt(bPrice || '0') < sale.reservePrice && (
                       <p className="warn">Below the reserve price — this bid would allocate zero.</p>
@@ -1048,15 +1150,108 @@ function OnChain() {
                       <div className="reveal-stat gold">
                         <span className="reveal-label">Your allocation</span>
                         <span className="reveal-value">{fmt(decrypted.allocation)} {sale.tokenSymbol}</span>
-                        <span className="muted">payment due {fmt(decrypted.payment)}</span>
+                        <span className="muted">
+                          payment due {fmtCusdc(decrypted.payment)} cUSDC
+                          {SETTLEMENT_DEPLOYED
+                            ? ' — settled confidentially at claim'
+                            : ''}
+                        </span>
                       </div>
                     )}
-                    {myBid.allocationComputed && !myBid.claimed && (
-                      <button className="btn btn-gold" onClick={() => void claim()} disabled={!!busy}>
-                        Claim
-                      </button>
+                    {myBid.allocationComputed && !myBid.claimed && !SETTLEMENT_DEPLOYED && (
+                      <>
+                        <p className="muted small">
+                          Confidential cUSDC settlement is built and tested; this
+                          deployed contract is the previous build, so claim here
+                          records your allocation only. The settlement build goes
+                          live at the next redeploy.
+                        </p>
+                        <button className="btn btn-gold" onClick={() => void claim()} disabled={!!busy}>
+                          Claim
+                        </button>
+                      </>
                     )}
-                    {myBid.claimed && <p className="success">Claimed ✓</p>}
+                    {myBid.allocationComputed && !myBid.claimed && SETTLEMENT_DEPLOYED && (
+                      <div className="settlement-box">
+                        <h4>Confidential settlement — cUSDCMock (ERC-7984)</h4>
+                        <p className="muted small">
+                          Claim pays your encrypted payment due straight to the
+                          seller. The amount never appears in plaintext. First
+                          hold enough cUSDC and authorize the launchpad as
+                          operator — ERC-7984 moves only what your balance
+                          covers, so check it before settling.
+                        </p>
+                        <dl className="kv">
+                          <div>
+                            <dt>Your cUSDC balance</dt>
+                            <dd>
+                              {cusdcBalance === null
+                                ? 'encrypted — decrypt to check'
+                                : `${fmtCusdc(cusdcBalance)} cUSDC`}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Launchpad operator</dt>
+                            <dd>{operatorOk === null ? '…' : operatorOk ? 'authorized ✓' : 'not authorized yet'}</dd>
+                          </div>
+                          {decrypted && (
+                            <div>
+                              <dt>Payment due</dt>
+                              <dd>{fmtCusdc(decrypted.payment)} cUSDC</dd>
+                            </div>
+                          )}
+                        </dl>
+                        {decrypted && cusdcBalance !== null && cusdcBalance < decrypted.payment && (
+                          <p className="warn">
+                            Balance below payment due — top up first, or only part
+                            of the payment would move.
+                          </p>
+                        )}
+                        <div className="wallet-actions">
+                          <button className="btn btn-ghost" onClick={() => void refreshSettlement()} disabled={!!busy}>
+                            Decrypt my cUSDC balance
+                          </button>
+                          <button
+                            className="btn btn-ghost"
+                            onClick={() =>
+                              void topUpCusdc(
+                                decrypted
+                                  ? decrypted.payment / PAYMENT_SCALE + 100n
+                                  : 1000n,
+                              )
+                            }
+                            disabled={!!busy}
+                          >
+                            Get free test cUSDC (mint + wrap)
+                          </button>
+                          {!operatorOk && (
+                            <button className="btn btn-ghost" onClick={() => void authorizeOperator()} disabled={!!busy}>
+                              Authorize operator
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          className="btn btn-gold"
+                          onClick={() => void claim()}
+                          disabled={
+                            !!busy ||
+                            !operatorOk ||
+                            (decrypted !== null &&
+                              cusdcBalance !== null &&
+                              cusdcBalance < decrypted.payment)
+                          }
+                        >
+                          Pay confidentially &amp; claim
+                        </button>
+                      </div>
+                    )}
+                    {myBid.claimed && (
+                      <p className="success">
+                        {SETTLEMENT_DEPLOYED
+                          ? 'Settled ✓ — payment moved to the seller as an encrypted cUSDC transfer.'
+                          : 'Claimed ✓'}
+                      </p>
+                    )}
                   </div>
                 )}
                 {account && myBid && !myBid.exists && sale.state !== SALE_STATE.Open && (
@@ -1110,6 +1305,7 @@ export default function App() {
             <span className="badge badge-gold">BNB Chain Testnet</span>
             <span className="badge">Encrypted bids</span>
             <span className="badge">Pro-rata allocation</span>
+            <span className="badge">Confidential cUSDC settlement</span>
             <span className="badge">Powered by Zama FHE</span>
           </div>
           <h1>
@@ -1201,8 +1397,10 @@ export default function App() {
               <p>
                 At close, exactly one number becomes publicly decryptable: total
                 qualifying demand, verified on-chain with a KMS proof. Each
-                allocation stays sealed to its owner&apos;s key. Fairness is
-                provable; positions stay private.
+                allocation stays sealed to its owner&apos;s key, and settlement
+                itself is an encrypted ERC-7984 cUSDC transfer from buyer to
+                seller. Fairness is provable; positions and payments stay
+                private.
               </p>
             </article>
           </div>

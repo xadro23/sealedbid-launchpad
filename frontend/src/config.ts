@@ -44,3 +44,29 @@ export const ZAMA_CHAIN_PRESET = 'bscTestnet';
 export const IS_CONTRACT_CONFIGURED =
   /^0x[0-9a-fA-F]{40}$/.test(CONTRACT_ADDRESS) &&
   CONTRACT_ADDRESS.toLowerCase() !== '0x0000000000000000000000000000000000000000';
+
+/**
+ * Confidential settlement (ERC-7984), verified on-chain 2026-12-22.
+ *
+ * cUSDCMock is a proxy (implementation
+ * 0xc2200ccdb8900a7678f0223528536332c2496795) with the standard ERC-7984
+ * surface: confidentialTransferFrom / confidentialBalanceOf / setOperator /
+ * isOperator / wrap. underlying() = USDCMock, rate() = 1, 6 decimals.
+ * USDCMock.mint is permissionless (simulated read-only), so test balances
+ * are free: mint USDCMock -> approve -> wrap into cUSDCMock.
+ */
+export const CUSDC_MOCK_ADDRESS = '0xbD875FBC6048461f703691793049Da082CeF9e78';
+export const USDC_MOCK_ADDRESS = '0xf468c93b4f9c5fc72698d0674b7c5c61ced124dc';
+export const CONFIDENTIAL_TOKEN_REGISTRY = '0x84c5B9669b1BA109D31096c64AFEF1473Ac4Db43';
+
+/** cUSDCMock base units per whole token (6 decimals). Reserve price is
+ *  quoted in whole cUSDCMock; payment due = allocation × reserve × this. */
+export const PAYMENT_SCALE = 1_000_000n;
+
+/**
+ * True only once CONTRACT_ADDRESS points at the settlement build (the
+ * constructor takes the cUSDCMock address and claim() pays confidentially).
+ * The currently deployed contract is the previous build, whose claim() only
+ * records the allocation — the UI says so plainly until the redeploy lands.
+ */
+export const SETTLEMENT_DEPLOYED = false;
