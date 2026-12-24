@@ -6,17 +6,18 @@ Built for the Zama Developer Program Season 6 — BNB Privacy Hackathon, Zama tr
 Demo: https://xadro23.github.io/sealedbid-launchpad/
 
 **Deployed contract (BNB Smart Chain testnet, chain ID 97):**
-[`0xDac92c520BE71FCD579eD0b9f9eF53B2A7a3937A`](https://testnet.bscscan.com/address/0xDac92c520BE71FCD579eD0b9f9eF53B2A7a3937A)
+[`0xA4f70a4705e091aDC9FCc37dEfBd3A5ECDB26eF8`](https://testnet.bscscan.com/address/0xA4f70a4705e091aDC9FCc37dEfBd3A5ECDB26eF8)
 — deploy transaction:
-https://testnet.bscscan.com/tx/0xafb782c1ce93dcc42685fafe6bdc12141af3e62bb8a3b08a38a332e0e00deb63
-(deployer `0x8b266eE67363482C464770eAd12b4edA07308F47`; on-chain runtime bytecode
-verified byte-for-byte identical to the compiled artifact, metadata included.)
+https://testnet.bscscan.com/tx/0x6ed4344a5fb8400ef6737567bb89de6fc0b7ffea2b017661452e404c420ef15b
+(deployer `0x8b266eE67363482C464770eAd12b4edA07308F47`, deployed 2026-12-24;
+on-chain runtime bytecode verified identical to the tested artifact except
+the three immutable `settlementToken` slots, all cUSDCMock;
+`settlementToken()` returns `0xbD875FBC6048461f703691793049Da082CeF9e78`.)
 
-**Confidential settlement build (2026-12-22, awaiting redeploy):** `claim()`
-now settles payment confidentially in cUSDCMock (ERC-7984) — see below. The
-constructor takes the settlement-token address; tests cover the full
-settlement path (8/8). Until the redeploy lands, the demo points at the
-previous contract and says so in the UI (`SETTLEMENT_DEPLOYED` in
+**Confidential settlement build (live since 2026-12-24):** `claim()` settles
+payment confidentially in cUSDCMock (ERC-7984) — see below. The constructor
+takes the settlement-token address; tests cover the full settlement path
+(8/8). The demo points at this contract (`SETTLEMENT_DEPLOYED = true` in
 `frontend/src/config.ts`).
 
 ## The problem

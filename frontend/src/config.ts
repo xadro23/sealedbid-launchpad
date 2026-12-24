@@ -10,9 +10,12 @@
  * └──────────────────────────────────────────────────────────────────────┘
  */
 
-// Deployed on BNB Smart Chain testnet (chain ID 97) on 2026-12-16.
-// Deploy tx: https://testnet.bscscan.com/tx/0xafb782c1ce93dcc42685fafe6bdc12141af3e62bb8a3b08a38a332e0e00deb63
-export const CONTRACT_ADDRESS = '0xDac92c520BE71FCD579eD0b9f9eF53B2A7a3937A';
+// Settlement build deployed on BNB Smart Chain testnet (chain ID 97) on
+// 2026-12-24 by deployer 0x8b266eE67363482C464770eAd12b4edA07308F47.
+// Deploy tx: https://testnet.bscscan.com/tx/0x6ed4344a5fb8400ef6737567bb89de6fc0b7ffea2b017661452e404c420ef15b
+// Runtime bytecode verified identical to the tested artifact except the
+// three immutable settlementToken slots, all cUSDCMock.
+export const CONTRACT_ADDRESS = '0xA4f70a4705e091aDC9FCc37dEfBd3A5ECDB26eF8';
 
 export const CHAIN_ID = 97; // BNB Smart Chain testnet
 export const CHAIN_ID_HEX = '0x61'; // 97 in hex, for wallet_switchEthereumChain
@@ -66,7 +69,6 @@ export const PAYMENT_SCALE = 1_000_000n;
 /**
  * True only once CONTRACT_ADDRESS points at the settlement build (the
  * constructor takes the cUSDCMock address and claim() pays confidentially).
- * The currently deployed contract is the previous build, whose claim() only
- * records the allocation — the UI says so plainly until the redeploy lands.
+ * Deployed 2026-12-24; settlementToken() verified on-chain as cUSDCMock.
  */
-export const SETTLEMENT_DEPLOYED = false;
+export const SETTLEMENT_DEPLOYED = true;
